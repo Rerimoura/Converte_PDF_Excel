@@ -2348,6 +2348,118 @@ class KiJoiaExtractor(PdfExtractor):
             return []
 
 
+class KiJoiaPedidoExtractor(PdfExtractor):
+    """Extrator para o formato KI JOIA PEDIDO (Pedidos de Compra)"""
+
+    _RE_PRODUTO = re.compile(
+        r'^(\d+)\s+'                         # 1. Código
+        r'(\d{8,14})\s+'                     # 2. GTIN (EAN)
+        r'(.+?)\s+'                          # 3. Descrição
+        r'([A-Z/]+)\s+'                      # 4. Cmp (Uni)
+        r'(\d+)\s+'                          # 5. Quant Pedida
+        r'([\d\.,\-]+)\s+'                   # 6. Preço Compra
+        r'([\d\.,\-]+)\s+'                   # 7. Valor Desc (or Acrés)
+        r'([\d\.,\-]+)\s+'                   # 8. Icms
+        r'([\d\.,\-]+)$'                     # 9. Valor Líquido
+    )
+
+    def extract(self, file_path):
+        produtos = []
+        info_cabecalho = {
+            'Nº Pedido': '',
+            'CNPJ Loja': '',
+            'Loja': '',
+            'Fornecedor': '',
+            'Data Pedido': '',
+            'Previsão Entrega': ''
+        }
+        
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                for page in pdf.pages:
+                    text = page.extract_text() or ""
+                    
+                    m_pedido = re.search(r'N[uú]mero do Pedido:\s*(\d+)', text)
+                    if m_pedido:
+                        info_cabecalho['Nº Pedido'] = m_pedido.group(1).strip()
+                        
+                    m_cnpj = re.search(r'CNPJ:\s*([\d\.\/\-]+)', text)
+                    if m_cnpj:
+                        info_cabecalho['CNPJ Loja'] = m_cnpj.group(1).strip()
+                        
+                    m_loja = re.search(r'Empresa do Pedido:\s*(.+?)(?:\n|$)', text)
+                    if m_loja:
+                        info_cabecalho['Loja'] = m_loja.group(1).strip()
+                        
+                    m_forn = re.search(r'Fornecedor:\s*(.+?)(?:\n|$)', text)
+                    if m_forn:
+                        info_cabecalho['Fornecedor'] = m_forn.group(1).strip()
+                        
+                    m_data = re.search(r'Data do Pedido:\s*([\d\/]+)', text)
+                    if m_data:
+                        info_cabecalho['Data Pedido'] = m_data.group(1).strip()
+                        
+                    m_prev = re.search(r'Previs[aã]o de entrega:\s*([\d\/]+)', text)
+                    if m_prev:
+                        info_cabecalho['Previsão Entrega'] = m_prev.group(1).strip()
+
+                    lines = text.split("\n")
+                    for line in lines:
+                        line_limpa = line.strip()
+                        if not line_limpa:
+                            continue
+                        
+                        if re.match(r'^\d+\s+\d+\s+', line_limpa):
+                            match = self._RE_PRODUTO.match(line_limpa)
+                            if match:
+                                item = {
+                                    'Código': match.group(1),
+                                    'EAN': match.group(2),
+                                    'Descrição': match.group(3),
+                                    'Cmp': match.group(4),
+                                    'Quant Pedida': match.group(5),
+                                    'Preço Compra': match.group(6),
+                                    'Valor Desc': match.group(7),
+                                    'Icms': match.group(8),
+                                    'Valor Líquido': match.group(9)
+                                }
+                                for k, v in info_cabecalho.items():
+                                    item[k] = v
+                                produtos.append(item)
+                                
+            if produtos:
+                df = pd.DataFrame(produtos)
+                
+                # Conversion function for floating values
+                def conv_num(val):
+                    if isinstance(val, str):
+                        val_clean = val.replace('.', '').replace(',', '.')
+                        try:
+                            return float(val_clean)
+                        except ValueError:
+                            return 0.0
+                    return val
+                
+                cols_float = ['Quant Pedida', 'Preço Compra', 'Valor Desc', 'Icms', 'Valor Líquido']
+                for c in cols_float:
+                    if c in df.columns:
+                        df[c] = df[c].apply(conv_num)
+                        
+                if 'EAN' in df.columns:
+                    df['EAN'] = pd.to_numeric(df['EAN'], errors='coerce').fillna(0).astype('int64')
+                    
+                if 'Código' in df.columns:
+                    df['Código'] = pd.to_numeric(df['Código'], errors='coerce').fillna(0).astype('int64')
+                    
+                return [df]
+            else:
+                return []
+                
+        except Exception as e:
+            print(f"Error in KiJoiaPedidoExtractor: {e}")
+            return []
+
+
 class ZebuExtractor(PdfExtractor):
     """
     Extrator específico para pedidos de compra ZEBU CARNES SUPERMERCADOS LTDA
@@ -2669,3 +2781,155 @@ class ZebuExtractor(PdfExtractor):
             dfs.append(df_produtos)
 
         return dfs
+
+
+class AntonioDePaduaExtractor(PdfExtractor):
+    """Extrator para o formato de Pedido de Compra Antonio de Pádua (sistema Apollo)"""
+
+    _RE_PRODUTO = re.compile(
+        r'^(\d{8,14})\s+'                  # 1. EAN
+        r'(.+?)\s+'                         # 2. Descrição
+        r'([A-Z]{2})\s+'                    # 3. Unidade (UN, FD, CX, etc)
+        r'([\d\.,\-]+)\s+'                  # 4. Quantidade
+        r'([\d\.,\-]+)\s+'                  # 5. Fator/Embalagem
+        r'([\d\.,\-]+)\s+'                  # 6. Preço Unitário
+        r'([\d\.,\-]+)\s+'                  # 7. Valor Embalagem
+        r'([\d\.,\-]+)$'                    # 8. Valor Total
+    )
+
+    def extract(self, file_path):
+        produtos = []
+        info_cabecalho = {
+            'Nº Pedido': '',
+            'Data Emissão': '',
+            'Fornecedor': '',
+            'Cliente': '',
+            'CNPJ Cliente': '',
+            'Fantasia': '',
+            'Inscrição Estadual': '',
+            'Vencimento': ''
+        }
+        
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                for page in pdf.pages:
+                    # We first extract text lines with 1-decimal rounding of top coordinate to handle promotion overlap
+                    lines = self._extract_lines_round1(page)
+                    
+                    # Extract header info
+                    for line in lines:
+                        if 'Pedido:' in line and 'Data:' in line:
+                            m_ped = re.search(r'Pedido:\s*(\d+)', line)
+                            if m_ped:
+                                info_cabecalho['Nº Pedido'] = m_ped.group(1).strip()
+                            m_data = re.search(r'Data:\s*([\d\/]+)', line)
+                            if m_data:
+                                info_cabecalho['Data Emissão'] = m_data.group(1).strip()
+                                
+                        if 'Fornecedor:' in line and 'Comprador:' in line:
+                            m_forn = re.search(r'Fornecedor:\s*(.+?)\s+Comprador:', line)
+                            if m_forn:
+                                info_cabecalho['Fornecedor'] = m_forn.group(1).strip()
+                                
+                        if 'Razão:' in line or 'Razo:' in line:
+                            m_raz = re.search(r'(?:Razão|Razo):\s*(.+?)\s+Cnpj:', line)
+                            if m_raz:
+                                info_cabecalho['Cliente'] = m_raz.group(1).strip()
+                            m_cnpj = re.search(r'Cnpj:\s*([\d\.\/\-]+)', line)
+                            if m_cnpj:
+                                info_cabecalho['CNPJ Cliente'] = m_cnpj.group(1).strip()
+                                
+                        if 'Fantasia:' in line and 'Insc:' in line:
+                            m_fant = re.search(r'Fantasia:\s*(.+?)\s+Insc:', line)
+                            if m_fant:
+                                info_cabecalho['Fantasia'] = m_fant.group(1).strip()
+                            m_insc = re.search(r'Insc:\s*(\d+)', line)
+                            if m_insc:
+                                info_cabecalho['Inscrição Estadual'] = m_insc.group(1).strip()
+                                
+                        if 'Vencimento:' in line:
+                            m_venc = re.search(r'Vencimento:\s*([\d\/]+)', line)
+                            if m_venc:
+                                info_cabecalho['Vencimento'] = m_venc.group(1).strip()
+
+                    # Parse product lines
+                    for line in lines:
+                        if re.match(r'^\d{8,14}\s+', line):
+                            match = self._RE_PRODUTO.match(line)
+                            if match:
+                                item = {
+                                    'EAN': match.group(1),
+                                    'Descrição': match.group(2),
+                                    'Unidade': match.group(3),
+                                    'Quant Pedida': match.group(4),
+                                    'Fator': match.group(5),
+                                    'Preço Compra': match.group(6),
+                                    'Valor Embalagem': match.group(7),
+                                    'Valor Total': match.group(8)
+                                }
+                                for k, v in info_cabecalho.items():
+                                    item[k] = v
+                                produtos.append(item)
+                                
+            if produtos:
+                df = pd.DataFrame(produtos)
+                
+                # Conversion function for floating values
+                def conv_num(val):
+                    if isinstance(val, str):
+                        val_clean = val.replace('.', '').replace(',', '.')
+                        try:
+                            return float(val_clean)
+                        except ValueError:
+                            return 0.0
+                    return val
+                
+                cols_float = ['Quant Pedida', 'Fator', 'Preço Compra', 'Valor Embalagem', 'Valor Total']
+                for c in cols_float:
+                    if c in df.columns:
+                        df[c] = df[c].apply(conv_num)
+                        
+                if 'EAN' in df.columns:
+                    df['EAN'] = pd.to_numeric(df['EAN'], errors='coerce').fillna(0).astype('int64')
+                    
+                return [df]
+            else:
+                return []
+                
+        except Exception as e:
+            print(f"Error in AntonioDePaduaExtractor: {e}")
+            return []
+
+    def _extract_lines_round1(self, page):
+        chars = page.chars
+        if not chars:
+            return []
+        
+        # Group characters by round(top, 1)
+        lines_dict = {}
+        for c in chars:
+            if not c['text'].strip() and c['text'] != ' ':
+                continue
+            top_rounded = round(c['top'], 1)
+            if top_rounded not in lines_dict:
+                lines_dict[top_rounded] = []
+            lines_dict[top_rounded].append(c)
+            
+        text_lines = []
+        for top in sorted(lines_dict.keys()):
+            line_chars = lines_dict[top]
+            sorted_line = sorted(line_chars, key=lambda c: c['x0'])
+            
+            line_str = ""
+            last_x1 = None
+            for c in sorted_line:
+                if last_x1 is not None and c['x0'] - last_x1 > 3.0:
+                    if not line_str.endswith(' ') and c['text'] != ' ':
+                        line_str += ' '
+                line_str += c['text']
+                last_x1 = c['x1']
+            
+            text_lines.append(line_str.strip())
+            
+        return text_lines
+

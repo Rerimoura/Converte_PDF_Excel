@@ -5,7 +5,7 @@ import tempfile
 import os
 import zipfile
 import re
-from extractors import PdfPlumberExtractor, TabulaExtractor, TextExtractor, RedeBizExtractor, MondelezExtractor, SilveiraExtractor, BernardaoExtractor, BernardaoV2Extractor, TresIrmaosExtractor, RedeLucasExtractor, SupermaxiExtractor, KamelExtractor, BomPrecoExtractor, TABULA_AVAILABLE, KiJoiaExtractor, ZebuExtractor, KiJoiaPedidoExtractor, AntonioDePaduaExtractor
+from extractors import PdfPlumberExtractor, TabulaExtractor, TextExtractor, RedeBizExtractor, MondelezExtractor, SilveiraExtractor, BernardaoExtractor, BernardaoV2Extractor, TresIrmaosExtractor, RedeLucasExtractor, SupermaxiExtractor, KamelExtractor, BomPrecoExtractor, TABULA_AVAILABLE, KiJoiaExtractor, ZebuExtractor, KiJoiaPedidoExtractor, AntonioDePaduaExtractor, KehdiExtractor
 
 st.set_page_config(
     page_title="Conversor PDF para Excel",
@@ -58,6 +58,7 @@ if uploaded_files:
         "KI JOIA",
         "KI JOIA PEDIDO",
         "ANTONIO DE PÁDUA",
+        "KEHDI",
         "PDFPlumber (recomendado)", 
         "Texto (extração inteligente)"
     ]
@@ -112,6 +113,8 @@ if uploaded_files:
                 
                 if "ANTONIO DE PÁDUA" in metodo_extracao:
                     extractor = AntonioDePaduaExtractor()
+                elif "KEHDI" in metodo_extracao:
+                    extractor = KehdiExtractor()
                 elif "REDE BIZ" in metodo_extracao:
                     extractor = RedeBizExtractor()
                 elif "KAMEL" in metodo_extracao:

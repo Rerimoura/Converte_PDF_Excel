@@ -2783,6 +2783,174 @@ class ZebuExtractor(PdfExtractor):
         return dfs
 
 
+class KehdiExtractor(PdfExtractor):
+    """Extrator para o Pedido de Compra da Irmãos Kehdi.
+
+    Neste layout a descrição do produto é quebrada em duas linhas pelo PDF,
+    com a linha de dados (código, quantidade, valores) intercalada entre elas:
+        BARBECUE ELEFANTE
+        39267 CX 2,00 143,92 0,00 0,00 0,00 0,00 6,46 42,44 287,84
+        SQUEEZE 6X190 GR(4)
+    """
+
+    _RE_PRODUTO = re.compile(
+        r'^(\d+)\s+([A-Z]{2,3})\s+'         # 1. Código  2. Unidade (CX/UN)
+        r'([\d\.,]+)\s+([\d\.,]+)\s+'       # 3. Qtde    4. Valor Unitário
+        r'([\d\.,]+)\s+([\d\.,]+)\s+'       # 5. %Desc   6. %Bon
+        r'([\d\.,]+)\s+([\d\.,]+)\s+'       # 7. Vlr Bon 8. Vlr IPI
+        r'([\d\.,]+)\s+([\d\.,]+)\s+'       # 9. Vlr ST  10. Custo
+        r'([\d\.,]+)$'                       # 11. Total
+    )
+
+    _MARCADORES_RODAPE = (
+        'PEDIDO DE COMPRA', 'EMISS', 'FORNECEDOR', 'CIDADE', 'TIPO VENDA',
+        'DADOS DO PEDIDO', 'PROPOSTA', 'COMPRADOR', 'COD.', 'ROD BR', 'FONE',
+        'FAX', 'CEP', 'BASE AL', 'TOTAL PEDIDO', 'OBSERVA', 'FORMA DE',
+        'PRAZO DE', 'TERMO DE', 'CASO AS', 'RESPONSABILIZ', 'DESCARGA DA',
+        'OBS.', 'ENVIO DO', 'OBRIGAT', '@', 'REDE BIZ SERVICOS',
+    )
+
+    def _extrair_cabecalho(self, texto):
+        info = {
+            'Número do Pedido': '',
+            'Data Emissão': '',
+            'Fornecedor': '',
+            'Comprador': '',
+            'Total Pedido': '',
+        }
+
+        m = re.search(r'N.mero:?\s*(\d+)', texto)
+        if m:
+            info['Número do Pedido'] = m.group(1)
+
+        m = re.search(r'Emiss.o:\s*([\d\/]+)', texto)
+        if m:
+            info['Data Emissão'] = m.group(1)
+
+        m = re.search(r'FORNECEDOR\s+(.+)', texto)
+        if m:
+            info['Fornecedor'] = m.group(1).strip()
+
+        m = re.search(r'COMPRADOR\s+(.+)', texto)
+        if m:
+            info['Comprador'] = m.group(1).strip()
+
+        m = re.search(r'(?:FOB|CIF)\s+\S+\s+([\d\.,]+)\s*$', texto, re.MULTILINE)
+        if m:
+            info['Total Pedido'] = m.group(1)
+
+        return info
+
+    def extract(self, file_path):
+        produtos = []
+
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                texto_completo = '\n'.join(page.extract_text() or '' for page in pdf.pages)
+
+            cabecalho = self._extrair_cabecalho(texto_completo)
+
+            linhas = texto_completo.split('\n')
+            in_produtos = False
+            buffer_desc = []
+
+            i = 0
+            while i < len(linhas):
+                linha = linhas[i].strip()
+
+                if 'DADOS DO PEDIDO' in linha:
+                    in_produtos = True
+                    buffer_desc = []
+                    i += 1
+                    continue
+
+                if linha.startswith('Cod.') and 'Qtde' in linha:
+                    in_produtos = True
+                    buffer_desc = []
+                    i += 1
+                    continue
+
+                if any(marc in linha.upper() for marc in ('BASE AL', 'TOTAL PEDIDO')):
+                    in_produtos = False
+                    buffer_desc = []
+                    i += 1
+                    continue
+
+                if not in_produtos or not linha:
+                    i += 1
+                    continue
+
+                m = self._RE_PRODUTO.match(linha)
+                if m:
+                    (cod, un, qtde, unit, pdesc, pbon, vbon, vipi, vst,
+                     custo, total) = m.groups()
+
+                    descricao = ' '.join(buffer_desc).strip()
+                    buffer_desc = []
+
+                    # A descrição pode continuar na linha seguinte
+                    if i + 1 < len(linhas):
+                        prox = linhas[i + 1].strip()
+                        if (prox and not self._RE_PRODUTO.match(prox)
+                                and not any(marc in prox.upper() for marc in self._MARCADORES_RODAPE)):
+                            descricao = f'{descricao} {prox}'.strip()
+                            i += 1
+
+                    produtos.append({
+                        'Número do Pedido': cabecalho['Número do Pedido'],
+                        'Data Emissão': cabecalho['Data Emissão'],
+                        'Fornecedor': cabecalho['Fornecedor'],
+                        'Comprador': cabecalho['Comprador'],
+                        'Código': cod,
+                        'Descrição': descricao,
+                        'UN': un,
+                        'Quantidade': qtde,
+                        'Valor Unitário': unit,
+                        '% Desc': pdesc,
+                        '% Bonificação': pbon,
+                        'Valor Bonificação': vbon,
+                        'Valor IPI': vipi,
+                        'Valor ST': vst,
+                        'Custo': custo,
+                        'Valor Total': total,
+                        'Total Pedido': cabecalho['Total Pedido'],
+                    })
+                else:
+                    buffer_desc.append(linha)
+
+                i += 1
+        except Exception as e:
+            print(f"Erro no KehdiExtractor: {e}")
+            return []
+
+        if not produtos:
+            return []
+
+        df = pd.DataFrame(produtos)
+
+        def conv_num(val):
+            if isinstance(val, str) and val:
+                try:
+                    return float(val.replace('.', '').replace(',', '.'))
+                except ValueError:
+                    return val
+            return val
+
+        cols_valor = [
+            'Quantidade', 'Valor Unitário', '% Desc', '% Bonificação',
+            'Valor Bonificação', 'Valor IPI', 'Valor ST', 'Custo',
+            'Valor Total', 'Total Pedido',
+        ]
+        for col in cols_valor:
+            if col in df.columns:
+                df[col] = df[col].apply(conv_num)
+
+        if 'Código' in df.columns:
+            df['Código'] = pd.to_numeric(df['Código'], errors='coerce').fillna(0).astype('int64')
+
+        return [df]
+
+
 class AntonioDePaduaExtractor(PdfExtractor):
     """Extrator para o formato de Pedido de Compra Antonio de Pádua (sistema Apollo)"""
 

@@ -3206,3 +3206,108 @@ class PoliequipesExtractor(PdfExtractor):
             print(f"Error in PoliequipesExtractor: {e}")
             return []
 
+
+class CooprataExtractor(PdfExtractor):
+    """Extrator para o formato Pedido de Compras - REAL (Cooprata / REDE BIZ)"""
+
+    _RE_ITEM = re.compile(
+        r'^(\d{4})\s+'               # 1. Item
+        r'(\d+)\s+'                  # 2. Produto (código interno)
+        r'(\d{8,14})\s+'             # 3. Cod Barras (EAN)
+        r'(.+?)\s+'                  # 4. Descrição
+        r'([A-Z]{2,3})\s+'           # 5. UM
+        r'([\d\.,]+)\s+'             # 6. Quantidade
+        r'([\d\.,]+)\s+'             # 7. Valor Unitário
+        r'([\d\.,]+)\s+'             # 8. Valor Total
+        r'(\d{2}/\d{2}/\d{4})$'      # 9. Dt. Entrega
+    )
+
+    def _extrair_cabecalho(self, text, info):
+        padroes = {
+            'Nº Pedido': r'REAL\s+(\S+\s*/\s*\d+)',
+            'Cliente': r'Empresa:(.+?)\s+Raz',
+            'Fornecedor': r'Social:(.+?)\s+Codigo:',
+            'CNPJ Fornecedor': r'CEP:\d[\d\.\-]*\s+CNPJ/CPF:\s*([\d\./\-]+)',
+            'CNPJ Cliente': r'\n\s*CNPJ/CPF:\s*([\d\./\-]+)\s+IE:',
+            'Cidade': r'Cidade:\s*(\S+)',
+            'UF': r'\bUF:(\w+)',
+            'Data Emissão': r'(\d{2}/\d{2}/\d{4})\s+Total com Impostos',
+            'Total Mercadorias': r'Total das Mercadorias\s*:\s*([\d\.,]+)',
+            'Total Impostos': r'Total com Impostos\s*:\s*([\d\.,]+)',
+        }
+        for campo, padrao in padroes.items():
+            try:
+                m = re.search(padrao, text)
+                if m:
+                    info[campo] = m.group(1).strip()
+            except Exception:
+                pass
+
+    def extract(self, file_path):
+        produtos = []
+        info_cabecalho = {
+            'Nº Pedido': '', 'Cliente': '', 'Fornecedor': '',
+            'CNPJ Fornecedor': '', 'CNPJ Cliente': '', 'Cidade': '', 'UF': '',
+            'Data Emissão': '', 'Total Mercadorias': '', 'Total Impostos': ''
+        }
+
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                for page in pdf.pages:
+                    text = page.extract_text() or ""
+                    self._extrair_cabecalho(text, info_cabecalho)
+
+                    for line in text.split("\n"):
+                        linha = line.strip()
+                        if not linha:
+                            continue
+
+                        match = self._RE_ITEM.match(linha)
+                        if match:
+                            item = {
+                                'ITEM': match.group(1),
+                                'CODIGO': match.group(2),
+                                'EAN': match.group(3),
+                                'DESCRICAO': match.group(4),
+                                'UM': match.group(5),
+                                'QUANTIDADE': match.group(6),
+                                'VALOR UNITARIO': match.group(7),
+                                'VALOR TOTAL': match.group(8),
+                                'DT ENTREGA': match.group(9),
+                            }
+                            for k, v in info_cabecalho.items():
+                                item[k] = v
+                            produtos.append(item)
+
+            if not produtos:
+                return []
+
+            df = pd.DataFrame(produtos)
+
+            # Conversion function for floating values
+            def conv_num(val):
+                if isinstance(val, str):
+                    val_clean = val.replace('.', '').replace(',', '.')
+                    try:
+                        return float(val_clean)
+                    except ValueError:
+                        return 0.0
+                return val
+
+            for c in ['QUANTIDADE', 'VALOR UNITARIO', 'VALOR TOTAL']:
+                if c in df.columns:
+                    df[c] = df[c].apply(conv_num)
+
+            if 'EAN' in df.columns:
+                df['EAN'] = pd.to_numeric(df['EAN'], errors='coerce').fillna(0).astype('int64')
+
+            for c in ['ITEM', 'CODIGO']:
+                if c in df.columns:
+                    df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0).astype('int64')
+
+            return [df]
+
+        except Exception as e:
+            print(f"Error in CooprataExtractor: {e}")
+            return []
+
